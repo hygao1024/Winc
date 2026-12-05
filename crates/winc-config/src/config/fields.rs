@@ -280,6 +280,7 @@ const EDITOR: &[Field] = &[
     },
     bool_field!("detectLanguageOnPaste", detect_language_on_paste),
     bool_field!("openFolderInNewWindow", open_folder_in_new_window),
+    bool_field!("openFolderInProjectTab", open_folder_in_project_tab),
     Field {
         key: "dropFolder",
         read: |config, value, name, problems| {

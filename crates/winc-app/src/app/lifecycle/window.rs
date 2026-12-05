@@ -351,6 +351,22 @@ impl App {
         }
     }
 
+    /// 同步 `AppKit` 的项目标签栏和编辑区的位置。
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sync_project_tab_chrome(&mut self) {
+        let Some(window) = &self.window.handle else {
+            return;
+        };
+        let shown = crate::macos::sync_project_tab_chrome(window);
+        if shown != self.window.project_tab_bar {
+            self.window.project_tab_bar = shown;
+            if let Some(renderer) = &mut self.frame.renderer {
+                renderer.resize();
+            }
+            self.request_redraw();
+        }
+    }
+
     /// 重新计算各区域的矩形。
     ///
     /// 窗口尺寸、面板宽度、标签或预览状态变化后调用；面板跟着焦点关闭也在这一步完成。
@@ -432,6 +448,10 @@ impl App {
         // 缩略图的行高取整到物理像素，行与行之间不出现半个像素的接缝；至少两个物理像素，微缩
         // 字形才有笔画可见。
         self.layout.minimap_row_height = (MINIMAP_ROW * scale).floor().max(2.0) / scale;
+        #[cfg(target_os = "macos")]
+        if self.window.project_tab_bar {
+            self.layout.place_top_bar(0.0);
+        }
 
         self.place_git_panel();
         self.place_terminal();
@@ -1116,6 +1136,9 @@ pub struct WindowState {
     ///
     /// macOS 上关闭窗口不退出应用，点击程序坞中的图标时重新显示窗口。
     pub(crate) hidden: bool,
+    /// `AppKit` 在编辑器内容上方显示项目标签栏。
+    #[cfg(target_os = "macos")]
+    project_tab_bar: bool,
     /// 窗口正常显示（未最大化、全屏或最小化）时的大小和位置，关闭时记录。
     ///
     /// 最小化期间不更新；从最小化的窗口打开新窗口时按该位置错开（见 `App::cascade_from`）。
@@ -1160,6 +1183,8 @@ impl Default for WindowState {
             controls: false,
             focused: true,
             hidden: false,
+            #[cfg(target_os = "macos")]
+            project_tab_bar: false,
             frame: None,
             frame_due: None,
             occluded: false,

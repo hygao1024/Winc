@@ -1131,6 +1131,8 @@ impl App {
             Pick::KeyFile => (String::new(), crate::app::remote::key_dir()),
             Pick::SaveProject => self.project_save_place(),
             Pick::ExportSettings => (EXPORTED_SETTINGS.to_owned(), None),
+            #[cfg(target_os = "macos")]
+            Pick::OpenProjectTab => (String::new(), None),
             Pick::Open
             | Pick::OpenFolder
             | Pick::WslFolder(_)
@@ -1167,6 +1169,7 @@ impl App {
                     types: SETTINGS_EXTENSIONS,
                 },
                 Pick::OpenFolder
+                | Pick::OpenProjectTab
                 | Pick::FolderOf(_)
                 | Pick::WslFolder(_)
                 | Pick::WorktreeFolder
@@ -1394,6 +1397,8 @@ impl App {
         // 取消或保存失败时放弃整个关闭。
         let continuation = match kind {
             Pick::SaveAs(_) => self.closing.continuation.take(),
+            #[cfg(target_os = "macos")]
+            Pick::OpenProjectTab => None,
             Pick::Open
             | Pick::OpenFolder
             | Pick::FolderOf(_)
@@ -1422,6 +1427,8 @@ impl App {
             Pick::Download(paths) => self.download(paths, path),
             Pick::SaveProject => self.save_project_as(path),
             Pick::OpenProject => self.open_from_outside(&path),
+            #[cfg(target_os = "macos")]
+            Pick::OpenProjectTab => self.open_folder_in_project_tab(&path),
             Pick::ExportSettings => self.export_settings(&path),
             Pick::ImportTheme => self.preview_theme_import(&path, None),
             Pick::ImportSettings => self.import_settings(&path),

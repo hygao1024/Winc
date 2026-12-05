@@ -94,6 +94,14 @@ pub enum Request {
     NewWindowFile(PathBuf),
     /// 新建一个窗口，把窗口 `.0` 交出的文档 `.1` 放进去；不能新建窗口时交还窗口 `.0`。
     MoveToNewWindow(WindowKey, Handoff),
+    /// 在来源窗口的新项目标签中打开目录。
+    #[cfg(target_os = "macos")]
+    ProjectTab {
+        /// 发起请求的窗口。
+        parent: WindowKey,
+        /// 要打开的目录或项目文件。
+        folder: PathBuf,
+    },
     /// 启动时为上次开着的目录新建窗口：用该目录记下的大小和位置，不相对当前窗口错开。
     RestoreWindow(PathBuf),
     /// 把窗口 `.0` 切到前台（它开着要打开的目录）；有激活令牌 `.1` 时凭它切换（Wayland）。
@@ -918,10 +926,14 @@ impl Winc {
             for request in requests {
                 match request {
                     Request::NewWindow(folder) => {
-                        self.new_window(event_loop, folder, None, true);
+                        self.new_window(event_loop, folder, None, true, None);
+                    }
+                    #[cfg(target_os = "macos")]
+                    Request::ProjectTab { parent, folder } => {
+                        self.new_window(event_loop, Some(folder), None, false, Some(parent));
                     }
                     Request::NewWindowFile(file) => {
-                        if let Some(key) = self.new_window(event_loop, None, None, true)
+                        if let Some(key) = self.new_window(event_loop, None, None, true, None)
                             && let Some(app) = self.by_key(key)
                         {
                             app.open_path(&file);
@@ -929,13 +941,13 @@ impl Winc {
                     }
                     Request::MoveToNewWindow(from, documents) => {
                         // 不能新建窗口（临时打开）时放回原来的窗口，文档不会丢。
-                        let key = self.new_window(event_loop, None, None, true);
+                        let key = self.new_window(event_loop, None, None, true, None);
                         if let Some(app) = self.by_key(key.unwrap_or(from)) {
                             app.adopt_documents(documents.take());
                         }
                     }
                     Request::RestoreWindow(folder) => {
-                        self.new_window(event_loop, Some(folder), None, false);
+                        self.new_window(event_loop, Some(folder), None, false, None);
                     }
                     Request::Focus(key, token) => {
                         if let Some(app) = self.by_key(key) {
@@ -977,7 +989,7 @@ impl Winc {
         // 不带目标再次启动：macOS 上切到当前窗口，与点击程序坞图标相同；其他系统上新建窗口。
         let empty = launch.targets.is_empty() && launch.diffs.is_empty();
         if empty && !cfg!(target_os = "macos") {
-            self.new_window(event_loop, None, launch.token, true);
+            self.new_window(event_loop, None, launch.token, true, None);
             if let Some(app) = self.active_key().and_then(|key| self.by_key(key)) {
                 app.raise();
             }
@@ -1027,7 +1039,9 @@ impl Winc {
                         }
                         Some(key)
                     }
-                    None => self.new_window(event_loop, Some(root.clone()), token.take(), true),
+                    None => {
+                        self.new_window(event_loop, Some(root.clone()), token.take(), true, None)
+                    }
                 }
             }
         };
@@ -1080,7 +1094,7 @@ impl Winc {
         let key = match self.window_for(&chosen) {
             Ok(key) => key,
             Err(folder) => {
-                self.new_window(event_loop, folder, token.take(), true);
+                self.new_window(event_loop, folder, token.take(), true, None);
                 let Some(key) = self.active_key() else {
                     return;
                 };
@@ -1110,7 +1124,7 @@ impl Winc {
         let key = match found.or_else(|| self.blank_window()) {
             Some(key) => key,
             None => {
-                self.new_window(event_loop, None, token.take(), true);
+                self.new_window(event_loop, None, token.take(), true, None);
                 let Some(key) = self.active_key() else {
                     return;
                 };
@@ -1198,13 +1212,15 @@ impl Winc {
     ///
     /// 目录已经开在某个窗口里时切到那个窗口；关着的窗口（macOS 上关掉了最后一个窗口）先拿来用。
     /// 当前窗口处于全屏时，新窗口同样进入全屏。`cascade` 为真时新窗口相对当前窗口往右下错开，
-    /// 否则用目录记下的大小和位置。`token` 同 [`Self::open_targets`]。
+    /// 否则用目录记下的大小和位置。`tab_parent` 指定 macOS 上接受新标签的窗口。
+    /// `token` 同 [`Self::open_targets`]。
     fn new_window(
         &mut self,
         event_loop: &ActiveEventLoop,
         folder: Option<PathBuf>,
         token: Option<String>,
         cascade: bool,
+        tab_parent: Option<WindowKey>,
     ) -> Option<WindowKey> {
         let folder = folder.map(|f| winc_editor::given_path(&f));
         if let Some(key) = folder
@@ -1223,17 +1239,29 @@ impl Winc {
             }
             return None;
         };
-        // 当前窗口处于全屏时，新窗口同样进入全屏。
+        let source = tab_parent
+            .filter(|key| {
+                self.windows
+                    .iter()
+                    .any(|slot| slot.key == *key && !slot.app.window.hidden)
+            })
+            .or_else(|| self.active_key());
+        #[cfg(target_os = "macos")]
+        let parent_window = tab_parent
+            .and_then(|key| self.by_key(key))
+            .filter(|app| !app.window.hidden)
+            .and_then(|app| app.system_window().cloned());
+        // 独立窗口继承来源窗口的全屏状态；项目标签由 AppKit 加到已有的空间。
         let fullscreen = (self.windows.iter())
-            .find(|slot| Some(slot.key) == self.active_key())
-            .is_some_and(|slot| slot.app.is_fullscreen());
+            .find(|slot| Some(slot.key) == source)
+            .is_some_and(|slot| tab_parent.is_none() && slot.app.is_fullscreen());
         // 关着的窗口在开始页上，拿来用，不再建一个。
         let hidden = self
             .windows
             .iter()
             .find(|s| s.app.window.hidden)
             .map(|s| s.key);
-        if let Some(key) = hidden {
+        if let Some(key) = hidden.filter(|_| tab_parent.is_none()) {
             if let Some(app) = self.by_key(key) {
                 match &folder {
                     Some(folder) => app.open_folder_now(folder),
@@ -1251,7 +1279,7 @@ impl Winc {
         }
 
         // 配置用当前窗口的（和配置文件一样，各窗口之间已同步），最近列表重新读。
-        let from = self.active_key().and_then(|key| {
+        let from = source.and_then(|key| {
             let slot = self.windows.iter().find(|s| s.key == key)?;
             let app = &slot.app;
             let from = app.cascade_from().filter(|_| cascade);
@@ -1290,6 +1318,10 @@ impl Winc {
         app.backup.root = template.backup_root;
         app.opening.cascade = cascade;
         app.opening.fullscreen = fullscreen;
+        #[cfg(target_os = "macos")]
+        {
+            app.opening.tab_parent = parent_window;
+        }
         self.add(key, app);
         self.activate(key);
         let app = self.by_key(key)?;
@@ -1299,6 +1331,10 @@ impl Winc {
         }
         app.set_activation(token);
         app.resumed(event_loop);
+        #[cfg(target_os = "macos")]
+        if let Some(parent) = tab_parent.and_then(|key| self.by_key(key)) {
+            parent.sync_project_tab_chrome();
+        }
         self.refresh_shared();
         Some(key)
     }

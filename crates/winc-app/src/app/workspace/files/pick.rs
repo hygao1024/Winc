@@ -29,6 +29,9 @@ pub enum Pick {
     SaveProject,
     /// 「打开项目…」：只能选项目文件（见 [`winc_config::PROJECT_EXTENSIONS`]）。
     OpenProject,
+    /// 选择目录，在当前窗口的新项目标签中打开。
+    #[cfg(target_os = "macos")]
+    OpenProjectTab,
     /// 「导出设置…」：选导出文件的保存位置。
     ExportSettings,
     /// 「导入设置…」：只能选 JSON 文件。
