@@ -8,6 +8,7 @@ use super::files::{ns_string, rust_string};
 use super::*;
 use objc2::Encode;
 use objc2::runtime::Bool;
+use std::collections::HashSet;
 
 /// `NSWindowButton` 的前三个值：关闭、最小化、缩放。
 pub(super) const BUTTONS: [usize; 3] = [0, 1, 2];
@@ -130,7 +131,7 @@ pub fn use_explicit_window_tabs(window: &Window) {
     }
 }
 
-/// 将尚未显示的 `tab` 插到 `parent` 的系统标签组中。
+/// 将 `tab` 插到 `parent` 的系统标签组中，紧随 `parent`。
 pub fn add_project_tab(parent: &Window, tab: &Window) {
     if let (Some(parent), Some(tab)) = (ns_window(parent), ns_window(tab)) {
         // SAFETY: 两个 NSWindow 都由仍存活的 winit 窗口持有，在主线程使用。NSWindowOrderingMode
@@ -139,13 +140,98 @@ pub fn add_project_tab(parent: &Window, tab: &Window) {
     }
 }
 
+/// 把其他项目窗口的系统标签组合进当前项目窗口，返回是否有标签加入。
+pub fn merge_project_windows(active: &Window, windows: &[&Window]) -> bool {
+    let Some(active_window) = ns_window(active) else {
+        return false;
+    };
+
+    // SAFETY: 调用方在主线程持有所有 winit 窗口，它们的 NSWindow 在整个操作中有效。
+    // styleMask、attachedSheet、tabGroup 和 selectedWindow 是公开属性；标签组可为空，
+    // 有效标签组的 windows 返回非空 NSArray，按 count 读取。只用已知项目窗口执行归组。
+    unsafe {
+        let can_merge = |window: &AnyObject| {
+            let style: usize = msg_send![window, styleMask];
+            let sheet: *mut AnyObject = msg_send![window, attachedSheet];
+            style & STYLE_FULL_SCREEN == 0 && sheet.is_null()
+        };
+        if !can_merge(active_window) {
+            return false;
+        }
+
+        let candidates: Vec<_> = windows
+            .iter()
+            .filter_map(|&window| {
+                let native = ns_window(window)?;
+                can_merge(native).then_some((window, native))
+            })
+            .collect();
+        let find_candidate = |native: *const AnyObject| {
+            candidates
+                .iter()
+                .copied()
+                .find(|&(_, window)| std::ptr::eq(native, window))
+        };
+        let tab_group = |window: &AnyObject| -> *const AnyObject { msg_send![window, tabGroup] };
+        let target_group = tab_group(active_window);
+
+        // 移入单个标签会立即改变原组。先按系统标签顺序快照，再逐个移动。
+        let mut seen = HashSet::new();
+        let mut anchor = active;
+        let mut sources = Vec::new();
+        for candidate @ (_, native) in candidates.iter().copied() {
+            let group = tab_group(native).as_ref();
+            if !seen.insert(std::ptr::from_ref(group.unwrap_or(native))) {
+                continue;
+            }
+            let Some(group) = group else {
+                if !std::ptr::eq(native, active_window) {
+                    sources.push(candidate);
+                }
+                continue;
+            };
+            let tabs: Retained<AnyObject> = msg_send![group, windows];
+            if std::ptr::eq(group, target_group) {
+                let last: *const AnyObject = msg_send![&*tabs, lastObject];
+                anchor = find_candidate(last).map_or(active, |(window, _)| window);
+                continue;
+            }
+            let count: usize = msg_send![&*tabs, count];
+            let members: Option<Vec<_>> = (0..count)
+                .map(|index| find_candidate(msg_send![&*tabs, objectAtIndex: index]))
+                .collect();
+            // 其中有窗口不能参与时保留整个原组。
+            if let Some(members) = members {
+                sources.extend(members);
+            }
+        }
+
+        let mut merged = false;
+        for (window, native) in sources {
+            add_project_tab(anchor, window);
+            let target = tab_group(active_window);
+            if !target.is_null() && target == tab_group(native) {
+                anchor = window;
+                merged = true;
+            }
+        }
+        if merged && let Some(group) = tab_group(active_window).as_ref() {
+            let selected: *const AnyObject = msg_send![group, selectedWindow];
+            if !std::ptr::eq(selected, active_window) {
+                let () = msg_send![group, setSelectedWindow: active_window];
+            }
+        }
+        merged
+    }
+}
+
 /// 有系统标签栏时让内容位于系统栏下方，返回标签栏是否显示。
 pub fn sync_project_tab_chrome(window: &Window) -> bool {
     let Some(window) = ns_window(window) else {
         return false;
     };
-    // SAFETY: 窗口在主线程有效，使用 NSWindow 和 NSWindowTabGroup 的公开 API。
-    // `tabGroup` 允许返回空指针；矩形、样式位和 BOOL 的类型与 AppKit 声明一致。
+    // SAFETY: 窗口在主线程有效，使用 NSWindow、NSWindowTabGroup 和 NSView 的公开 API。
+    // `tabGroup` 和 `contentView` 允许返回空指针；矩形、尺寸、样式位和 BOOL 与 AppKit 声明一致。
     unsafe {
         let group: *mut AnyObject = msg_send![window, tabGroup];
         let tab_bar = group.as_ref().is_some_and(|group| {
@@ -161,6 +247,17 @@ pub fn sync_project_tab_chrome(window: &Window) -> bool {
             let () = msg_send![window, setTitlebarAppearsTransparent: !tab_bar];
             // AppKit 会改变外框来保住原来的内容尺寸；保留外框以免切换时移动或放大窗口。
             let () = msg_send![window, setFrame: frame, display: false];
+
+            // 放大的窗口可能保留旧的内容视图尺寸。按当前外框校正视图，使渲染图层随之调整。
+            let frame: CGRect = msg_send![window, frame];
+            let expected: CGRect = msg_send![window, contentRectForFrameRect: frame];
+            let content: *mut AnyObject = msg_send![window, contentView];
+            if let Some(content) = content.as_ref() {
+                let actual: CGRect = msg_send![content, frame];
+                if actual.size != expected.size && !expected.is_empty() {
+                    let () = msg_send![content, setFrameSize: expected.size];
+                }
+            }
         }
         tab_bar
     }

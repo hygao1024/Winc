@@ -51,9 +51,9 @@ pub use text_input::{hook_text_input, with_inserted_text};
 pub use updates::{check as check_for_updates, start as start_updates};
 pub use window::{
     TrafficLights, add_project_tab, has_sheet, keep_title_bar_drags, make_invisible,
-    mouse_location, os_version, preferred_language, reduce_motion, show_without_focus,
-    sync_project_tab_chrome, title_bar_double_click, topmost_at_cursor, under_cursor,
-    use_explicit_window_tabs, window_corner_radii,
+    merge_project_windows, mouse_location, os_version, preferred_language, reduce_motion,
+    show_without_focus, sync_project_tab_chrome, title_bar_double_click, topmost_at_cursor,
+    under_cursor, use_explicit_window_tabs, window_corner_radii,
 };
 pub use window_menu::add_window_menus;
 

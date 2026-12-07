@@ -272,6 +272,9 @@ pub enum UserEvent {
     /// 程序坞菜单中选择了「新建窗口」。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     NewWindow,
+    /// 「窗口」菜单中选择了「合并所有窗口」。
+    #[cfg(target_os = "macos")]
+    MergeAllWindows,
     /// 提示框中选择切换到已打开参数所指目录的另一个窗口。
     FocusFolder(PathBuf),
     /// 保存磁盘上已被修改的文档时，提示框上选择了是否覆盖。

@@ -13,10 +13,11 @@ const MOD_CONTROL: usize = 1 << 18;
 /// `NSEventModifierFlagCommand`：`NSEventModifierFlags` 中的 ⌘。
 const MOD_COMMAND: usize = 1 << 20;
 
-/// 程序坞菜单里「新建窗口」被选中时调用的回调；只在主线程上设置和调用。
-type NewWindowHandler = Box<dyn Fn() + Send + Sync>;
+/// 窗口和程序坞菜单回调，只在主线程上设置和调用。
+type WindowMenuHandler = Box<dyn Fn() + Send + Sync>;
 
-static NEW_WINDOW_HANDLER: OnceLock<NewWindowHandler> = OnceLock::new();
+static NEW_WINDOW_HANDLER: OnceLock<WindowMenuHandler> = OnceLock::new();
+static MERGE_WINDOWS_HANDLER: OnceLock<WindowMenuHandler> = OnceLock::new();
 
 /// 程序坞菜单；建一次，一直留着（`applicationDockMenu:` 每次弹出都来要）。
 struct DockMenu(Retained<AnyObject>);
@@ -33,20 +34,31 @@ static DOCK_MENU: OnceLock<DockMenu> = OnceLock::new();
 
 /// 程序坞菜单里「新建窗口」的动作名，添加在 `winit` 的应用委托上。
 const NEW_WINDOW_ACTION: &CStr = c"wincNewWindow:";
+/// 「窗口」菜单里「合并所有窗口」的动作名。
+const MERGE_WINDOWS_ACTION: &CStr = c"wincMergeAllWindows:";
 
-/// 在菜单栏上加「窗口」菜单（进入全屏幕 ⌃⌘F、最小化 ⌘M、缩放、全部前置，下面是 `AppKit` 列出
-/// 的各窗口和窗口平铺项），并在程序坞菜单里加「新建窗口」，选中时调用 `new_window`。
+/// 在「窗口」菜单中加入标准窗口操作和「合并所有窗口」，在程序坞菜单中加入「新建窗口」。
 ///
 /// 必须在事件循环开始之后（`winit` 已建好菜单和应用委托）调用；只有第一次调用生效。
-pub fn add_window_menus(open: impl Fn() + Send + Sync + 'static) {
+pub fn add_window_menus(
+    open: impl Fn() + Send + Sync + 'static,
+    merge: impl Fn() + Send + Sync + 'static,
+) {
     if NEW_WINDOW_HANDLER.set(Box::new(open)).is_err() {
         return;
     }
+    let _ = MERGE_WINDOWS_HANDLER.set(Box::new(merge));
 
     /// 实现 `- (void)wincNewWindow:(id)sender`：程序坞菜单中「新建窗口」的动作。
     extern "C-unwind" fn new_window(_this: *mut AnyObject, _cmd: Sel, _sender: *mut AnyObject) {
         if let Some(open) = NEW_WINDOW_HANDLER.get() {
             open();
+        }
+    }
+
+    extern "C-unwind" fn merge_windows(_this: *mut AnyObject, _cmd: Sel, _sender: *mut AnyObject) {
+        if let Some(merge) = MERGE_WINDOWS_HANDLER.get() {
+            merge();
         }
     }
 
@@ -65,6 +77,7 @@ pub fn add_window_menus(open: impl Fn() + Send + Sync + 'static) {
         return;
     };
     add_method(delegate, NEW_WINDOW_ACTION, new_window);
+    add_method(delegate, MERGE_WINDOWS_ACTION, merge_windows);
     type DockMenuImp = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> *mut AnyObject;
     // SAFETY: `DockMenuImp` 的签名与类型编码 `@@:@` 一致：返回对象（@），参数依次为 self（@）、
     // _cmd（:）、NSApplication（@）。两者同为 `extern "C-unwind"` 函数指针，大小相同。返回的菜单
@@ -83,6 +96,7 @@ pub fn add_window_menus(open: impl Fn() + Send + Sync + 'static) {
         let Some(app) = app.as_ref() else {
             return;
         };
+        let target: *mut AnyObject = msg_send![app, delegate];
         // 菜单文字来自语言包，运行时转成 C 字符串；含 NUL 的文字（不会出现）按空字符串处理。
         let string = |text: &str| -> *mut AnyObject {
             let text = CString::new(text).unwrap_or_default();
@@ -137,6 +151,15 @@ pub fn add_window_menus(open: impl Fn() + Send + Sync + 'static) {
                 sel!(performZoom:),
                 "",
             );
+            let merge = add_item(
+                menu,
+                winc_i18n::t!("menu-window-merge-all"),
+                Sel::register(MERGE_WINDOWS_ACTION),
+                "",
+            );
+            if let Some(merge) = merge.as_ref() {
+                let () = msg_send![merge, setTarget: target];
+            }
             let separator: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
             let () = msg_send![menu, addItem: separator];
             add_item(
@@ -169,7 +192,6 @@ pub fn add_window_menus(open: impl Fn() + Send + Sync + 'static) {
             "",
         );
         if let Some(item) = item.as_ref() {
-            let target: *mut AnyObject = msg_send![app, delegate];
             let () = msg_send![item, setTarget: target];
         }
         if let Some(menu) = Retained::from_raw((menu as *const AnyObject).cast_mut()) {

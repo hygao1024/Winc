@@ -679,6 +679,8 @@ impl App {
             | UserEvent::UpdateState(_)
             | UserEvent::SystemThemeChanged(_)
             | UserEvent::ThemesLoaded(..) => {}
+            #[cfg(target_os = "macos")]
+            UserEvent::MergeAllWindows => {}
             UserEvent::Move(paths, dir, never_ask) => self.confirm_move(&paths, &dir, never_ask),
             UserEvent::OpenFolderIn(path, placement, never_ask) => {
                 self.open_folder_in(&path, placement, never_ask);

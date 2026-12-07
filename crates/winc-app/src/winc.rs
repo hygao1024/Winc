@@ -1366,6 +1366,33 @@ impl Winc {
         }
     }
 
+    /// 把已打开的窗口归入当前窗口的原生标签组。
+    #[cfg(target_os = "macos")]
+    fn merge_all_windows(&mut self) {
+        let Some(active) = self
+            .recipient(Recipient::Active)
+            .filter(|app| !app.window.hidden)
+            .and_then(|app| app.system_window().cloned())
+        else {
+            return;
+        };
+        let windows: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|slot| !slot.app.window.hidden)
+            .filter_map(|slot| slot.app.system_window().map(Arc::as_ref))
+            .collect();
+        if crate::macos::merge_project_windows(&active, &windows) {
+            for slot in self
+                .windows
+                .iter_mut()
+                .filter(|slot| !slot.app.window.hidden)
+            {
+                slot.app.sync_project_tab_chrome();
+            }
+        }
+    }
+
     /// 各窗口下一次要醒来的时刻里最早的一个。
     fn next_wake(&mut self) -> Option<Instant> {
         let wakes = self.windows.iter_mut().filter_map(|slot| slot.app.tick());
@@ -1392,6 +1419,8 @@ impl ApplicationHandler<Envelope> for Winc {
                     app.raise();
                 }
             }
+            #[cfg(target_os = "macos")]
+            UserEvent::MergeAllWindows => self.merge_all_windows(),
             UserEvent::UpdateFound(version) => {
                 *self.shared.update.borrow_mut() = version;
                 for slot in &mut self.windows {
