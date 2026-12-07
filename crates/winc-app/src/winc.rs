@@ -1387,7 +1387,7 @@ impl ApplicationHandler<Envelope> for Winc {
             UserEvent::Opened(targets) => self.opened(event_loop, &targets),
             // 程序坞菜单在别的应用位于前台时也能用，新建后还要把窗口切到前台。
             UserEvent::NewWindow => {
-                let key = self.new_window(event_loop, None, None, true);
+                let key = self.new_window(event_loop, None, None, true, None);
                 if let Some(app) = key.and_then(|key| self.by_key(key)) {
                     app.raise();
                 }
