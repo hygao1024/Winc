@@ -399,6 +399,10 @@ impl App {
             self.note_recent_file();
         }
         self.switch_terminal(session.as_ref().and_then(|s| s.terminal.as_ref()));
+        // 恢复的面板直接到位，没有打开动画。
+        self.terminal.primary.motion = None;
+        self.terminal.other.motion = None;
+        self.restore_aux_session(session.as_ref().and_then(|s| s.aux.as_ref()));
         let run = session
             .as_ref()
             .map(|s| (s.run.clone(), s.run_folder.clone()));
@@ -406,7 +410,7 @@ impl App {
         self.switch_run_configs(run, folder);
 
         self.relayout();
-        self.ensure_caret_visible();
+        self.clamp_scroll();
         self.reset_blink();
         self.request_redraw();
     }
@@ -663,6 +667,7 @@ impl App {
         let panes = self.session_panes(&slots);
 
         let terminal = self.terminal_session_with_tabs(&slots);
+        let aux = self.aux_session();
         let (run, run_folder) = self.session_run();
         let mut folders = self.extra_folders();
         let workspace = self.editor.workspace.as_ref();
@@ -725,6 +730,7 @@ impl App {
                 window,
                 panes,
                 repositories,
+                aux,
             });
         });
     }

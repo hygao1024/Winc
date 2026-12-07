@@ -77,6 +77,7 @@ pub(crate) use lifecycle::title_bar::resize_cursor;
 pub(crate) use lifecycle::wallpaper::Layer as WallpaperLayer;
 use lifecycle::window::frame_interval;
 pub(crate) use scroll::ScrollTarget;
+pub(crate) use settings::about::UpdateAction;
 pub(crate) use settings::shortcuts::KeyEdit;
 pub use settings::{DialogCache, SettingsState};
 pub(crate) use settings::{exclude_text, rulers_text};
@@ -84,6 +85,7 @@ pub(crate) use status::install_extension_languages;
 pub(crate) use status::language_picker::LanguageRow;
 pub use status::motion::{StatusEntry, StatusKey, StatusMotion, StatusRow};
 pub use status::status_bar::{StatusItem, indent_label};
+pub(crate) use workspace::aux_tabs::AuxTab;
 pub use workspace::file_drop::DropZone;
 pub use workspace::files::{Pick, PlaceholderAction, TabBar, TabHit};
 pub(crate) use workspace::global::ResultOverflow;
@@ -484,7 +486,7 @@ pub enum Focus {
     SearchDialog,
     /// 在文件中查找的对话框的文件掩码输入框。
     SearchMask,
-    /// 底部面板「搜索」标签中的结果列表。
+    /// 辅助栏的「搜索」标签中的结果列表。
     SearchDock,
     /// 设置浮层中正在编辑的字体名输入框。
     Setting,
@@ -631,6 +633,13 @@ enum Drag {
     GitPanelDivider {
         start: f32,
         size: f32,
+    },
+    /// 按住辅助标签（或文件树下方大纲的标题行）准备拖到另一个辅助栏：按下时的位置；拖出一段
+    /// 距离后 `moving` 为真，松开时放进鼠标下的辅助栏（见 [`App::aux_drop_at`]）。
+    AuxTab {
+        tab: AuxTab,
+        from: (f32, f32),
+        moving: bool,
     },
     /// 拖动大纲标题行的上沿：按下时的纵坐标、符号列表当时的高度（逻辑像素）。
     OutlineDivider {
@@ -1177,9 +1186,16 @@ impl App {
         self.blink.visible = true;
     }
 
-    /// 在每帧绘制之前推进搜索：继续搜索一个时间片；等待中的跳转已有结果时执行跳转，并按
-    /// 搜索结果过滤行。
+    /// 在每帧绘制之前推进搜索：继续搜索一个时间片（上一帧之后按键时查过的这一帧不再续查）；
+    /// 等待中的跳转已有结果时执行跳转，并按搜索结果过滤行。
     pub(in crate::app) fn advance_search(&mut self) {
+        self.bars.search.begin_frame();
+        self.search_frame();
+        self.bars.search.end_frame();
+    }
+
+    /// 当前标签在这一帧的查找，见 [`Self::advance_search`]。
+    fn search_frame(&mut self) {
         // 查找条关闭时也可能有等待中的跳转：⌘G、F3 在大文件中一个时间片内没有搜到下一处；
         // Vim 层的查找在查找条关闭时同样高亮匹配。
         let searching =
